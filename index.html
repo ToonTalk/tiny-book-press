@@ -407,6 +407,7 @@ textarea { resize: vertical; min-height: 64px; }
   <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="fbTitle">
     <div class="dialog-head"><h2 id="fbTitle">Save your sheet</h2><button class="x" id="fbClose" type="button" aria-label="Close">×</button></div>
     <p style="margin:0">Downloads are not available here. Right-click the sheet (or long-press it on a phone) and choose “Save image”, then print it landscape at 100%.</p>
+    <p class="note" id="fbWhy" hidden></p>
     <img id="fbImg" class="fallback-img" alt="Your printable sheet">
   </div>
 </div>
@@ -1150,7 +1151,9 @@ function updateStampUi() {
   $("stampApply").hidden = !has; $("stampDrop").hidden = !has;
   $("stampMake").disabled = !aiReady() || !!stamp.ctl;
   $("stampPaintRow").hidden = !imageReady(); $("stampPaint").checked = painting();
-  if (!aiReady() && !stamp.ctl) $("stampStatus").textContent = "Making new stamps needs an AI: open this app on claude.ai, or add a key in AI settings.";
+  if (!aiReady() && !stamp.ctl) $("stampStatus").textContent = sampleWithheld()
+    ? "Claude can't make stamps from this public link. AI settings says why, and where it works."
+    : "Making new stamps needs an AI: open this app on claude.ai, or add a key in AI settings.";
   fitDraw();
 }
 async function useStamp(s, at) {
@@ -1567,6 +1570,19 @@ function partsPrompt(what, color) {
 // Routes to an AI: the viewer's claude.ai account (published artifact), or the viewer's own key for Claude, Gemini or ChatGPT.
 let sampleCap = null, downloadsCap = null, capsKnown = false;
 const IN_CLAUDE = !!(window.claude && typeof window.claude.use === "function");
+// claude.ai lends Claude (sample) and file saving (downloads) only to the owner
+// and to people the artifact is shared with by name. Someone who opened its
+// public link gets null for both (Ken measured it, 8 Dec 2026, and the Share
+// panel says so). Then the page says why, and where the AI does work.
+let sampleOffered = false;
+const sampleWithheld = () => IN_CLAUDE && capsKnown && !sampleOffered;
+const downloadsWithheld = () => IN_CLAUDE && capsKnown && !downloadsCap;
+const KEN_EMAIL = "toontalk@gmail.com", WEB_URL = "https://toontalk.github.io/tiny-book-press/", WEB_NAME = "toontalk.github.io/tiny-book-press";
+function linkEl(href, text) {
+  const a = document.createElement("a");
+  a.href = href; a.textContent = text; a.target = "_blank"; a.rel = "noopener";
+  return a;
+}
 const KEY_STORE = "tinybook.key", AI_STORE = "tinybook.ai";
 const PROVIDERS = {
   anthropic: {
@@ -1616,10 +1632,16 @@ function aiReady() { return !!sampleCap || !!aiKey() || nanoReady(); }
 function aiName() { return sampleCap ? "Claude" : PROVIDERS[ai.provider].name; }
 function updateAiButton() {
   const note = $("aiNote"), name = aiName();
-  $("btnClaude").textContent = sampleCap ? "AI: Claude (your account)" : aiKey() || nanoReady() ? "AI: " + name : "AI: add a key";
+  $("btnClaude").textContent = sampleCap ? "AI: Claude (your account)" : nanoReady() ? "AI: " + name : sampleWithheld() ? "AI settings" : aiKey() ? "AI: " + name : "AI: add a key";
   $("askLabel").textContent = "Ask " + name;
   if (!capsKnown) { $("btnAsk").disabled = true; note.textContent = "Checking whether an AI can draw here…"; return; }
   $("btnAsk").disabled = !aiReady();
+  if (sampleWithheld() && !nanoReady()) {
+    note.textContent = "";
+    note.append("Claude can't draw for you from this public link. To be added, email Ken Kahn at ",
+      linkEl("mailto:" + KEN_EMAIL, KEN_EMAIL), ", or ask an AI at ", linkEl(WEB_URL, WEB_NAME), ". AI settings says more.");
+    return;
+  }
   note.textContent = aiReady() ? "" : "To ask an AI for pictures, open this app on claude.ai or add a key in AI settings.";
 }
 
@@ -1877,7 +1899,18 @@ function showProvider(id) {
   showStatus();
 }
 function showStatus() {
-  $("setStatus").textContent = sampleCap
+  const el = $("setStatus");
+  if (sampleWithheld() && !(draftAi && draftAi.provider === "nano")) {
+    el.textContent = "";
+    const p1 = document.createElement("span"), p2 = document.createElement("span");
+    p1.append("You opened this from its public link. claude.ai lets Claude draw pictures with no key only for people the page is shared with by name. Ken Kahn will share it with you: email him at ",
+      linkEl("mailto:" + KEN_EMAIL, KEN_EMAIL), ".");
+    p2.append("To make pictures right now, open ", linkEl(WEB_URL, WEB_NAME),
+      ". There a Claude, Gemini or ChatGPT key works (Gemini Nano in desktop Chrome needs none), and so do the Download buttons.");
+    el.append(p1, document.createElement("br"), document.createElement("br"), p2);
+    return;
+  }
+  el.textContent = sampleCap
     ? "On this page pictures come from Claude on your claude.ai account, so no key is needed. A key is used when the app is opened outside claude.ai."
     : draftAi && draftAi.provider === "nano"
       ? "Pictures and stamps come from Gemini Nano, built into Chrome."
@@ -1912,8 +1945,10 @@ $("setForget").onclick = () => {
         window.claude.use("downloads").catch(() => null),
       ]);
     } catch (e) {}
+    sampleOffered = !!sampleCap;
   }
   capsKnown = true; updateAiButton();
+  if (draftAi && !$("settingsModal").hidden) showStatus();
 })();
 checkNano();
 $("aiNanoList").textContent = "These come out well, alone or together: " + Object.keys(THINGS).filter((n) => !BACKDROPS.includes(n)).join(", ") + ", heart, star. It can put them on sea, grass, a pond or a lily pad, under the sun or a cloud, like “a frog on a lily pad” or “a cat under a tree”. Other things it builds from simple shapes, which works less well.";
@@ -2065,6 +2100,12 @@ async function offer(name, blob, canvas) {
 }
 function showFallback(canvas) {
   $("fbImg").src = canvas.toDataURL("image/png");
+  const why = $("fbWhy");
+  why.hidden = !downloadsWithheld();
+  if (!why.hidden) {
+    why.textContent = "";
+    why.append("From this public link, claude.ai doesn't let the page save files. At ", linkEl(WEB_URL, WEB_NAME), " the Download buttons work.");
+  }
   openModal("fbModal");
 }
 $("fbClose").onclick = () => closeModal("fbModal");
@@ -2193,7 +2234,7 @@ $("fileSave").onclick = async () => {
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 30000);
     state.unsaved = false; save();
-  } else toast("Saving files isn't available here. Use Save this book instead.");
+  } else toast(downloadsWithheld() ? "Saving files doesn't work from this public link. Use Save this book instead." : "Saving files isn't available here. Use Save this book instead.");
 };
 
 // ---------- talking instead of typing ----------
